@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Gọi video dịch</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#101524;color:#eef2ff;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.s{display:none;position:fixed;inset:0;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
+.s.on{display:flex}
+h1{margin:0;font-size:28px}
+p{margin:0;color:#aab4d4;max-width:340px;line-height:1.5}
+select,input,button{font:inherit;border:0;border-radius:14px;padding:14px 18px;width:100%;max-width:340px}
+select,input{background:#1b2340;color:#eef2ff}
+.b{background:#ffd166;color:#1a1a1a;font-weight:700}
+.g{background:#1b2340;color:#eef2ff}
+#err{color:#ff8a8a;min-height:1em}
+#call{background:#000}
+#rv{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+#lv{position:absolute;top:calc(12px + env(safe-area-inset-top,0px));right:12px;width:96px;height:132px;object-fit:cover;border-radius:12px;transform:scaleX(-1);background:#222}
+#subs{position:absolute;left:0;right:0;bottom:calc(110px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:8px;padding:0 12px}
+.m{background:rgba(10,14,28,.78);border-radius:14px;padding:10px 14px;text-align:left}
+.m b{display:block;font-size:19px;font-weight:600;line-height:1.35}
+.m small{display:block;margin-top:3px;font-size:14px;color:#aab4d4}
+.m.me{align-self:flex-end;background:rgba(40,52,100,.7)}
+.m.me b{font-size:15px;font-weight:400;color:#c9d2f2}
+#bar{position:absolute;left:0;right:0;bottom:calc(20px + env(safe-area-inset-bottom,0px));display:flex;justify-content:center;gap:16px}
+#bar button{width:60px;height:60px;padding:0;border-radius:50%;font-size:24px;background:#222a45;color:#fff}
+#bar .x{background:#e5484d}
+#bar .off{background:#fff;color:#000}
+#st{position:absolute;top:calc(16px + env(safe-area-inset-top,0px));left:12px;font-size:13px;color:#fff;background:rgba(0,0,0,.5);padding:4px 10px;border-radius:10px}
+</style>
+</head>
+<body>
+
+<div class="s on" id="home">
+  <h1>Gọi video dịch</h1>
+  <p id="hint"></p>
+  <select id="lang"></select>
+  <button class="b" id="go"></button>
+  <div id="err"></div>
+</div>
+
+<div class="s" id="wait">
+  <h1>Gửi link cho người kia</h1>
+  <p>Giữ trang này mở. Khi họ bấm Tham gia, cuộc gọi tự bắt đầu.</p>
+  <input id="link" readonly>
+  <button class="b" id="share">Chia sẻ link</button>
+  <button class="g" id="copy">Sao chép link</button>
+</div>
+
+<div class="s" id="call">
+  <video id="rv" autoplay playsinline></video>
+  <video id="lv" autoplay playsinline muted></video>
+  <div id="st">Đang kết nối...</div>
+  <div id="subs"></div>
+  <div id="bar">
+    <button id="mic" title="Tắt/bật mic">🎤</button>
+    <button class="x" id="end" title="Kết thúc">✕</button>
+    <button id="spk" class="off" title="Đọc to bản dịch">🔇</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// === CẤU HÌNH: dán API key MỚI (aistudio.google.com/apikey) vào đây ===
+const GEMINI_KEY = 'DAN_KEY_MOI_VAO_DAY';
+const MODEL = 'gemini-3.5-flash-lite';
+
+const LANGS = {vi:'Tiếng Việt', zh:'Tiếng Trung giản thể', en:'Tiếng Anh', ja:'Tiếng Nhật', ko:'Tiếng Hàn', th:'Tiếng Thái'};
+const VOICE = {vi:'vi-VN', zh:'zh-CN', en:'en-US', ja:'ja-JP', ko:'ko-KR', th:'th-TH'};
+const $ = id => document.getElementById(id);
+const room = new URLSearchParams(location.search).get('room');
+let myLang = 'vi', theirLang = null, peer, conn, stream, muted = false, speak = false, capOn = false;
+
+try { myLang = localStorage.getItem('lang') || 'vi'; } catch (e) {}
+for (const k in LANGS) $('lang').add(new Option('Tôi nói: ' + LANGS[k], k));
+$('lang').value = myLang;
+$('go').textContent = room ? 'Tham gia' : 'Tạo cuộc gọi';
+$('hint').textContent = room ? 'Bạn được mời vào một cuộc gọi video có phụ đề dịch.' : 'Tạo cuộc gọi rồi gửi link cho người kia. Họ không cần cài gì.';
+
+function show(id) { document.querySelectorAll('.s').forEach(e => e.classList.toggle('on', e.id === id)); }
+function fail(m) { $('err').textContent = m; show('home'); }
+
+$('go').onclick = async () => {
+  myLang = $('lang').value;
+  try { localStorage.setItem('lang', myLang); } catch (e) {}
+  $('err').textContent = '';
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {facingMode: 'user'},
+      audio: {echoCancellation: true, noiseSuppression: true}
+    });
+  } catch (e) {
+    return fail('Không bật được camera/mic. Nếu đang mở trong Zalo, bấm dấu ⋮ rồi chọn "Mở bằng trình duyệt".');
+  }
+  $('lv').srcObject = stream;
+  room ? join() : host();
+};
+
+function host() {
+  const r = Math.random().toString(36).slice(2, 10);
+  peer = new Peer('tvc' + r);
+  peer.on('open', () => { $('link').value = location.origin + location.pathname + '?room=' + r; show('wait'); });
+  peer.on('call', c => { c.answer(stream); c.on('stream', s => $('rv').srcObject = s); });
+  peer.on('connection', setConn);
+  peer.on('error', e => fail('Lỗi kết nối: ' + e.type));
+}
+
+function join() {
+  peer = new Peer();
+  peer.on('open', () => {
+    setConn(peer.connect('tvc' + room, {reliable: true}));
+    peer.call('tvc' + room, stream).on('stream', s => $('rv').srcObject = s);
+    show('call');
+  });
+  peer.on('error', e => fail('Không vào được cuộc gọi (' + e.type + '). Hãy nhờ người tạo giữ trang mở.'));
+}
+
+function setConn(c) {
+  conn = c;
+  const ready = () => { c.send({t: 'hi', lang: myLang}); show('call'); };
+  c.open ? ready() : c.on('open', ready);
+  c.on('data', onData);
+  c.on('close', () => $('st').textContent = 'Đã ngắt kết nối');
+}
+
+function onData(d) {
+  if (d.t === 'hi') { theirLang = d.lang; $('st').textContent = 'Đã kết nối'; startCapture(); }
+  if (d.t === 'sub') {
+    addSub(d.translation || d.original, d.translation ? d.original : '', false);
+    if (speak && d.translation) {
+      const u = new SpeechSynthesisUtterance(d.translation);
+      u.lang = VOICE[myLang];
+      speechSynthesis.speak(u);
+    }
+  }
+}
+
+function addSub(main, small, mine) {
+  const d = document.createElement('div');
+  d.className = 'm' + (mine ? ' me' : '');
+  d.innerHTML = '<b></b><small></small>';
+  d.firstChild.textContent = main;
+  d.lastChild.textContent = small;
+  const box = $('subs');
+  box.appendChild(d);
+  while (box.children.length > 3) box.firstChild.remove();
+  setTimeout(() => d.remove(), 9000);
+}
+
+// Thu mic, tự cắt thành từng câu khi người nói ngừng một nhịp
+function startCapture() {
+  if (capOn) return;
+  capOn = true;
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  ac.resume();
+  const src = ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+  const sp = ac.createScriptProcessor(4096, 1, 1);
+  let buf = [], pre = [], talking = false, sil = 0, voiced = 0;
+  sp.onaudioprocess = e => {
+    if (muted) return;
+    const x = new Float32Array(e.inputBuffer.getChannelData(0));
+    let s = 0;
+    for (let i = 0; i < x.length; i++) s += x[i] * x[i];
+    if (Math.sqrt(s / x.length) > 0.02) {
+      if (!talking) { talking = true; buf = pre.slice(); voiced = 0; }
+      voiced++; sil = 0; buf.push(x);
+    } else if (talking) { buf.push(x); sil++; }
+    else { pre.push(x); if (pre.length > 3) pre.shift(); }
+    if (talking && (sil > 8 || buf.length > 160)) {
+      if (voiced >= 4) translate(buf, ac.sampleRate);
+      talking = false; buf = []; sil = 0; pre = [];
+    }
+  };
+  src.connect(sp);
+  sp.connect(ac.destination);
+}
+
+async function translate(chunks, sr) {
+  try {
+    const prompt = 'The audio is spoken in ' + LANGS[myLang] + '. 1) Transcribe the speech exactly as spoken. ' +
+      '2) Translate it naturally into ' + LANGS[theirLang] + '. If there is no clear human speech, return empty strings. ' +
+      'Reply with JSON only: {"original":"","translation":""}';
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent', {
+      method: 'POST',
+      headers: {'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY},
+      body: JSON.stringify({
+        contents: [{parts: [{text: prompt}, {inline_data: {mime_type: 'audio/wav', data: toWav(chunks, sr)}}]}],
+        generationConfig: {responseMimeType: 'application/json', temperature: 0}
+      })
+    });
+    const g = await r.json();
+    const j = JSON.parse(g.candidates[0].content.parts[0].text);
+    if (j.original) {
+      addSub(j.original, '', true);
+      conn.send({t: 'sub', original: j.original, translation: j.translation});
+    }
+  } catch (e) {}
+}
+
+// Chuyển về WAV 16kHz mono rồi mã hóa base64
+function toWav(chunks, sr) {
+  let n = 0; chunks.forEach(c => n += c.length);
+  const all = new Float32Array(n); let o = 0;
+  chunks.forEach(c => { all.set(c, o); o += c.length; });
+  const f = sr / 16000, m = Math.floor(n / f), pcm = new Int16Array(m);
+  for (let i = 0; i < m; i++) {
+    const a = Math.floor(i * f), b = Math.max(a + 1, Math.floor((i + 1) * f));
+    let s = 0; for (let k = a; k < b && k < n; k++) s += all[k];
+    pcm[i] = Math.max(-1, Math.min(1, s / (b - a))) * 32767;
+  }
+  const h = new DataView(new ArrayBuffer(44));
+  const w = (p, t) => { for (let i = 0; i < t.length; i++) h.setUint8(p + i, t.charCodeAt(i)); };
+  w(0, 'RIFF'); h.setUint32(4, 36 + m * 2, true); w(8, 'WAVEfmt ');
+  h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+  h.setUint32(24, 16000, true); h.setUint32(28, 32000, true);
+  h.setUint16(32, 2, true); h.setUint16(34, 16, true);
+  w(36, 'data'); h.setUint32(40, m * 2, true);
+  const u = new Uint8Array(44 + m * 2);
+  u.set(new Uint8Array(h.buffer), 0); u.set(new Uint8Array(pcm.buffer), 44);
+  let bin = '';
+  for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
+  return btoa(bin);
+}
+
+$('mic').onclick = () => {
+  muted = !muted;
+  stream.getAudioTracks().forEach(t => t.enabled = !muted);
+  $('mic').textContent = muted ? '🚫' : '🎤';
+  $('mic').classList.toggle('off', muted);
+};
+$('spk').onclick = () => {
+  speak = !speak;
+  $('spk').textContent = speak ? '🔊' : '🔇';
+  $('spk').classList.toggle('off', !speak);
+};
+$('end').onclick = () => { try { peer.destroy(); } catch (e) {} location.href = location.pathname; };
+$('copy').onclick = () => { navigator.clipboard.writeText($('link').value); $('copy').textContent = 'Đã sao chép'; };
+$('share').onclick = () => {
+  if (navigator.share) navigator.share({title: 'Gọi video dịch', url: $('link').value});
+  else $('copy').click();
+};
+</script>
+</body>
+</html>
