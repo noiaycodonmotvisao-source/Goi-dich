@@ -54,6 +54,7 @@ select,input{background:#1b2340;color:#eef2ff}
   <video id="rv" autoplay playsinline></video>
   <video id="lv" autoplay playsinline muted></video>
   <div id="st">Đang kết nối...</div>
+  <button id="tap" style="display:none;position:absolute;top:45%;left:50%;transform:translate(-50%,-50%);width:auto;max-width:none;z-index:5" class="b">Chạm để bật video</button>
   <div id="subs"></div>
   <div id="bar">
     <button id="mic" title="Tắt/bật mic">🎤</button>
@@ -80,11 +81,24 @@ $('lang').value = myLang;
 $('go').textContent = room ? 'Tham gia' : 'Tạo cuộc gọi';
 $('hint').textContent = room ? 'Bạn được mời vào một cuộc gọi video có phụ đề dịch.' : 'Tạo cuộc gọi rồi gửi link cho người kia. Họ không cần cài gì.';
 
-function show(id) { document.querySelectorAll('.s').forEach(e => e.classList.toggle('on', e.id === id)); }
+let AC;
+function attach(el, s) {
+  el.srcObject = s;
+  el.play().catch(() => { $('tap').style.display = 'block'; });
+}
+function show(id) {
+  document.querySelectorAll('.s').forEach(e => e.classList.toggle('on', e.id === id));
+  if (id === 'call') {
+    if (stream && !$('lv').srcObject) attach($('lv'), stream);
+    if ($('rv').srcObject) $('rv').play().catch(() => { $('tap').style.display = 'block'; });
+  }
+}
+$('tap').onclick = () => { $('rv').play(); $('lv').play(); $('tap').style.display = 'none'; };
 function fail(m) { $('err').textContent = m; show('home'); }
 
 $('go').onclick = async () => {
   myLang = $('lang').value;
+  try { AC = new (window.AudioContext || window.webkitAudioContext)(); AC.resume(); } catch (e) {}
   try { localStorage.setItem('lang', myLang); } catch (e) {}
   $('err').textContent = '';
   try {
@@ -95,7 +109,6 @@ $('go').onclick = async () => {
   } catch (e) {
     return fail('Không bật được camera/mic. Nếu đang mở trong Zalo, bấm dấu ⋮ rồi chọn "Mở bằng trình duyệt".');
   }
-  $('lv').srcObject = stream;
   room ? join() : host();
 };
 
@@ -103,7 +116,7 @@ function host() {
   const r = Math.random().toString(36).slice(2, 10);
   peer = new Peer('tvc' + r);
   peer.on('open', () => { $('link').value = location.origin + location.pathname + '?room=' + r; show('wait'); });
-  peer.on('call', c => { c.answer(stream); c.on('stream', s => $('rv').srcObject = s); });
+  peer.on('call', c => { c.answer(stream); c.on('stream', s => attach($('rv'), s)); });
   peer.on('connection', setConn);
   peer.on('error', e => fail('Lỗi kết nối: ' + e.type));
 }
@@ -112,7 +125,7 @@ function join() {
   peer = new Peer();
   peer.on('open', () => {
     setConn(peer.connect('tvc' + room, {reliable: true}));
-    peer.call('tvc' + room, stream).on('stream', s => $('rv').srcObject = s);
+    peer.call('tvc' + room, stream).on('stream', s => attach($('rv'), s));
     show('call');
   });
   peer.on('error', e => fail('Không vào được cuộc gọi (' + e.type + '). Hãy nhờ người tạo giữ trang mở.'));
@@ -154,7 +167,7 @@ function addSub(main, small, mine) {
 function startCapture() {
   if (capOn) return;
   capOn = true;
-  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  const ac = AC || new (window.AudioContext || window.webkitAudioContext)();
   ac.resume();
   const src = ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
   const sp = ac.createScriptProcessor(4096, 1, 1);
@@ -179,6 +192,7 @@ function startCapture() {
 }
 
 async function translate(chunks, sr) {
+  $('st').textContent = 'Đang dịch...';
   try {
     const prompt = 'The audio is spoken in ' + LANGS[myLang] + '. 1) Transcribe the speech exactly as spoken. ' +
       '2) Translate it naturally into ' + LANGS[theirLang] + '. If there is no clear human speech, return empty strings. ' +
@@ -192,12 +206,14 @@ async function translate(chunks, sr) {
       })
     });
     const g = await r.json();
+    if (g.error) throw new Error(g.error.message);
     const j = JSON.parse(g.candidates[0].content.parts[0].text);
     if (j.original) {
       addSub(j.original, '', true);
       conn.send({t: 'sub', original: j.original, translation: j.translation});
     }
-  } catch (e) {}
+    $('st').textContent = 'Đã kết nối';
+  } catch (e) { $('st').textContent = 'Lỗi dịch: ' + String(e.message || e).slice(0, 80); }
 }
 
 // Chuyển về WAV 16kHz mono rồi mã hóa base64
