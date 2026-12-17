@@ -1,1 +1,92 @@
+name: Build APK from zip
+
+on:
+  push:
+    paths:
+      - '*.zip'
+  workflow_dispatch:
+    inputs:
+      zip:
+        description: 'Tên file zip cần build (vd: project-v1.zip). Để trống = bản mới nhất'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Chọn file zip
+        id: pick
+        env:
+          INPUT_ZIP: ${{ github.event.inputs.zip }}
+        run: |
+          ZIP="$INPUT_ZIP"
+          if [ -z "$ZIP" ]; then
+            ZIP=$(git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -E '^[^/]+\.zip$' | sort -V | tail -1 || true)
+          fi
+          if [ -z "$ZIP" ]; then
+            ZIP=$(ls *.zip | sort -V | tail -1)
+          fi
+          if [ ! -f "$ZIP" ]; then
+            echo "Không tìm thấy file zip: $ZIP"
+            exit 1
+          fi
+          echo "Đang build: $ZIP"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "name=${ZIP%.zip}" >> "$GITHUB_OUTPUT"
+
+      - name: Giải nén
+        run: |
+          unzip -q "${{ steps.pick.outputs.zip }}" -d _src
+          SETTINGS=$(find _src -name 'settings.gradle*' | head -1)
+          if [ -z "$SETTINGS" ]; then
+            echo "Không thấy settings.gradle trong file zip"
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+
+      - name: Build APK
+        run: |
+          cd "$PROJECT_DIR"
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Đổi tên APK theo phiên bản
+        run: |
+          APK=$(find "$PROJECT_DIR" -path '*outputs/apk/debug/*.apk' | head -1)
+          mkdir -p out
+          cp "$APK" "out/${{ steps.pick.outputs.name }}.apk"
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pick.outputs.name }}-apk
+          path: out/*.apk
+
+      - name: Đăng lên Releases (tải APK trực tiếp trên điện thoại)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pick.outputs.name }}
+          name: ${{ steps.pick.outputs.name }}
+          files: out/*.apk
 
